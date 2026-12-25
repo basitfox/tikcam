@@ -5,6 +5,7 @@ struct CameraView: View {
     @ObservedObject var camera: CameraController
     @State private var focusPoint: CGPoint?
     @State private var isPinching = false
+    @State private var isChoosingDuration = false
 
     private var isIdle: Bool { camera.phase == .idle }
 
@@ -34,49 +35,39 @@ struct CameraView: View {
 
     private var topBar: some View {
         ZStack {
-            if case .recording(let start) = camera.phase {
-                TimelineView(.periodic(from: start, by: 1)) { context in
-                    Text(Self.elapsed(from: start, to: context.date))
-                        .font(.system(.title3, design: .monospaced).weight(.medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 3)
-                        .background(.red, in: RoundedRectangle(cornerRadius: 6))
+            if case .recording(let start, let limit) = camera.phase {
+                TimelineView(.periodic(from: start, by: limit == nil ? 1 : 0.1)) { context in
+                    let elapsed = context.date.timeIntervalSince(start)
+                    Text(limit.map { CaptureTiming.remainingLabel($0 - elapsed) }
+                        ?? Self.elapsed(from: start, to: context.date))
+                        .font(.title.weight(.semibold).monospacedDigit())
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 2)
+                        .background(.red, in: RoundedRectangle(cornerRadius: 8))
+                        .accessibilityLabel(limit == nil ? "Lama rekaman" : "Sisa waktu")
                 }
-            } else {
-                HStack(spacing: 10) {
-                    let shown = camera.activeQuality ?? camera.requestedQuality
-                    option(shown.resolution == .uhd ? "4K" : "HD", label: "Resolusi") {
-                        $0.resolution = shown.resolution == .uhd ? .hd : .uhd
+            } else if isIdle {
+                let shown = camera.activeQuality ?? camera.requestedQuality
+                HStack(spacing: 14) {
+                    Text("1080p · \(shown.fps) fps")
+                        .font(.subheadline.weight(.semibold))
+                    Button {
+                        camera.setHDR(!shown.hdr)
+                    } label: {
+                        Text(shown.hdr ? "HDR" : "SDR")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(minWidth: 60, minHeight: 34)
+                            .background(.white.opacity(0.15), in: Capsule())
+                            .frame(minHeight: 44)
                     }
-                    option("\(shown.fps) fps", label: "Frame per detik") {
-                        $0.fps = shown.fps == 60 ? 30 : 60
-                    }
-                    option(shown.hdr ? "HDR" : "SDR", label: "Rentang warna") {
-                        $0.hdr = !shown.hdr
-                    }
+                    .accessibilityLabel("Rentang warna")
+                    .accessibilityValue(shown.hdr ? "HDR" : "SDR")
+                    .disabled(!camera.isReady)
                 }
-                .disabled(!isIdle || !camera.isReady)
+                .foregroundStyle(.white)
             }
         }
         .frame(height: 44)
-    }
-
-    private func option(_ title: String, label: String,
-                        change: @escaping (inout VideoQuality) -> Void) -> some View {
-        Button {
-            var quality = camera.requestedQuality
-            change(&quality)
-            camera.setQuality(quality)
-        } label: {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .frame(minWidth: 60, minHeight: 34)
-                .background(.white.opacity(0.15), in: Capsule())
-                .frame(minHeight: 44)
-        }
-        .foregroundStyle(.white)
-        .accessibilityLabel(label)
-        .accessibilityValue(title)
     }
 
     static func elapsed(from start: Date, to end: Date) -> String {
@@ -97,7 +88,10 @@ struct CameraView: View {
                         .allowsHitTesting(false)
                 }
             }
+            .overlay { countdownOverlay }
             .overlay(alignment: .bottom) { lensButtons }
+            .overlay(alignment: .topTrailing) { if isIdle { timingButtons } }
+            .overlay(alignment: .top) { durationBar }
             .overlay(alignment: .top) {
                 if let message = camera.message {
                     Text(message)
@@ -106,6 +100,7 @@ struct CameraView: View {
                         .padding(10)
                         .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 10))
                         .padding()
+                        .padding(.horizontal, 60)
                 }
             }
             .contentShape(Rectangle())
@@ -132,6 +127,71 @@ struct CameraView: View {
             .aspectRatio(9 / 16, contentMode: .fit)
             .clipShape(RoundedRectangle(cornerRadius: 12))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// Large enough to read from where the phone is filming.
+    @ViewBuilder private var countdownOverlay: some View {
+        if case .countdown(let seconds) = camera.phase {
+            CountdownRing(seconds: seconds)
+                .id(seconds) // Each second starts with a full ring.
+                .allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder private var durationBar: some View {
+        if case .recording(let start, let limit?) = camera.phase {
+            TimelineView(.animation) { context in
+                let progress = min(max(context.date.timeIntervalSince(start) / limit, 0), 1)
+                GeometryReader { area in
+                    Rectangle().fill(.white.opacity(0.3))
+                    Rectangle().fill(.red).frame(width: area.size.width * progress)
+                }
+            }
+            .frame(height: 8)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
+    private var timingButtons: some View {
+        VStack(spacing: 12) {
+            Menu {
+                Picker("Timer", selection: $camera.timing.countdown) {
+                    ForEach(CaptureTiming.countdowns, id: \.self) { Text(CaptureTiming.countdownLabel($0)) }
+                }
+            } label: {
+                timingLabel("timer", title: "Timer", value: CaptureTiming.countdownLabel(camera.timing.countdown),
+                            isOn: camera.timing.countdown > 0)
+            }
+            Menu {
+                Picker("Durasi", selection: $camera.timing.duration) {
+                    ForEach(CaptureTiming.durations, id: \.self) { Text(CaptureTiming.durationLabel($0)) }
+                }
+                Button("Atur sendiri…") { isChoosingDuration = true }
+            } label: {
+                timingLabel("stopwatch", title: "Durasi", value: CaptureTiming.durationLabel(camera.timing.duration),
+                            isOn: camera.timing.duration > 0)
+            }
+        }
+        .padding(10)
+        .sheet(isPresented: $isChoosingDuration) {
+            DurationPicker(seconds: $camera.timing.duration)
+        }
+    }
+
+    private func timingLabel(_ icon: String, title: String, value: String, isOn: Bool) -> some View {
+        VStack(spacing: 3) {
+            Image(systemName: icon).font(.title3)
+            Text(title).font(.caption2)
+            Text(value).font(.caption2.weight(.bold)).multilineTextAlignment(.center)
+        }
+        .frame(width: 58)
+        .padding(.vertical, 8)
+        .background(.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
+        .foregroundStyle(isOn ? .yellow : .white)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(value)
     }
 
     private var lensButtons: some View {
@@ -168,6 +228,8 @@ struct CameraView: View {
                     Circle().stroke(.white, lineWidth: 4).frame(width: 76, height: 76)
                     if camera.phase == .saving || camera.phase == .starting {
                         ProgressView().tint(.white)
+                    } else if case .countdown = camera.phase {
+                        Image(systemName: "xmark").font(.title.weight(.bold)).foregroundStyle(.white)
                     } else {
                         RoundedRectangle(cornerRadius: isIdle ? 32 : 8)
                             .fill(.red)
@@ -177,7 +239,7 @@ struct CameraView: View {
                 .animation(.easeInOut(duration: 0.2), value: isIdle)
             }
             .disabled(isIdle && !camera.isReady)
-            .accessibilityLabel(isIdle ? "Mulai rekam" : "Berhenti rekam")
+            .accessibilityLabel(recordLabel)
 
             HStack {
                 Spacer()
@@ -197,6 +259,14 @@ struct CameraView: View {
         .frame(height: 92)
     }
 
+    private var recordLabel: String {
+        switch camera.phase {
+        case .idle: "Mulai rekam"
+        case .countdown: "Batalkan hitung mundur"
+        case .starting, .recording, .saving: "Berhenti rekam"
+        }
+    }
+
     private var deniedView: some View {
         VStack(spacing: 16) {
             Text("TikCam butuh izin kamera")
@@ -209,6 +279,79 @@ struct CameraView: View {
             .buttonStyle(.borderedProminent)
         }
         .padding(32)
+    }
+}
+
+private struct CountdownRing: View {
+    let seconds: Int
+    @State private var remaining: CGFloat = 1
+
+    var body: some View {
+        ZStack {
+            Circle().fill(.black.opacity(0.35))
+            Circle().stroke(.white.opacity(0.25), lineWidth: 12)
+            Circle()
+                .trim(from: 0, to: remaining)
+                .stroke(.yellow, style: StrokeStyle(lineWidth: 12, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            Text("\(seconds)")
+                .font(.system(size: 170, weight: .bold, design: .rounded))
+                .minimumScaleFactor(0.5)
+                .lineLimit(1)
+                .padding(20)
+        }
+        .foregroundStyle(.white)
+        .frame(width: 260, height: 260)
+        .onAppear {
+            withAnimation(.linear(duration: 1)) { remaining = 0 }
+        }
+    }
+}
+
+/// Minutes and seconds, from 1 second to 10 minutes.
+private struct DurationPicker: View {
+    @Binding var seconds: Int
+    @Environment(\.dismiss) private var dismiss
+    @State private var minutes = 0
+    @State private var rest = 0
+
+    private var total: Int { minutes * 60 + rest }
+
+    var body: some View {
+        NavigationStack {
+            HStack(spacing: 0) {
+                Picker("Menit", selection: $minutes) {
+                    ForEach(0...CaptureTiming.longestDuration / 60, id: \.self) { Text("\($0) menit") }
+                }
+                Picker("Detik", selection: $rest) {
+                    ForEach(0..<60, id: \.self) { Text("\($0) detik") }
+                }
+            }
+            .pickerStyle(.wheel)
+            .navigationTitle("Durasi video")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Batal") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Pakai") {
+                        seconds = total
+                        dismiss()
+                    }
+                    .disabled(total == 0)
+                }
+            }
+        }
+        .onChange(of: total) {
+            // 10 minutes is the longest, so nothing can be added to it.
+            if total > CaptureTiming.longestDuration { rest = 0 }
+        }
+        .onAppear {
+            minutes = seconds / 60
+            rest = seconds % 60
+        }
+        .presentationDetents([.height(320)])
     }
 }
 

@@ -12,6 +12,8 @@ final class MovieRecorder {
         var videoSettings: [String: Any]
         var audioSettings: [String: Any]?
         var transform: CGAffineTransform = .identity
+        /// The recording ends by itself after this time, counted from its first frame.
+        var maximumDuration: CMTime?
     }
 
     enum RecorderError: LocalizedError {
@@ -32,6 +34,7 @@ final class MovieRecorder {
     private let writer: AVAssetWriter
     private let videoInput: AVAssetWriterInput
     private let audioInput: AVAssetWriterInput?
+    private let maximumDuration: CMTime?
     private let completion: (Error?) -> Void
 
     private var startTime = CMTime.positiveInfinity
@@ -48,6 +51,7 @@ final class MovieRecorder {
     init(url: URL, configuration: Configuration, completion: @escaping (Error?) -> Void) throws {
         self.url = url
         self.completion = completion
+        maximumDuration = configuration.maximumDuration
         writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         // Keeps the file playable up to the last fragment if the app is killed while recording.
         writer.movieFragmentInterval = CMTime(value: 5, timescale: 1)
@@ -82,8 +86,8 @@ final class MovieRecorder {
 
     /// Finishes once every frame captured before `time` has arrived.
     func stop(at time: CMTime) {
-        stopTime = time
-        if lastVideoTime >= time { finish() }
+        stopTime = min(stopTime, time)
+        if lastVideoTime >= stopTime { finish() }
     }
 
     func appendVideo(_ sample: CMSampleBuffer) {
@@ -95,6 +99,11 @@ final class MovieRecorder {
         if sessionStart == nil {
             writer.startSession(atSourceTime: time)
             sessionStart = time
+            if let maximumDuration {
+                // Half a frame early, so that jitter in the timestamps cannot let an extra frame in.
+                let halfFrame = CMTimeMultiplyByRatio(lastFrameDuration, multiplier: 1, divisor: 2)
+                stopTime = min(stopTime, time + maximumDuration - halfFrame)
+            }
         }
         if videoInput.isReadyForMoreMediaData {
             guard videoInput.append(sample) else { return finish() }

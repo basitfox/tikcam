@@ -6,7 +6,15 @@ import UIKit
 /// `sessionQueue`, and samples are handled on `captureQueue`.
 final class CameraController: NSObject, ObservableObject {
     enum Access { case unknown, granted, denied }
-    enum Phase: Equatable { case idle, starting, recording(since: Date), saving }
+    enum Phase: Equatable {
+        case idle
+        /// Seconds left before the recording starts.
+        case countdown(Int)
+        case starting
+        /// `limit` is the chosen length of the video, nil when it is free.
+        case recording(since: Date, limit: TimeInterval?)
+        case saving
+    }
 
     @Published private(set) var access = Access.unknown
     @Published private(set) var phase = Phase.idle
@@ -20,6 +28,9 @@ final class CameraController: NSObject, ObservableObject {
     @Published private(set) var zoom: CGFloat = 1
     @Published private(set) var lenses: [CGFloat] = []
     @Published var message: String?
+    @Published var timing = CaptureTiming.saved() {
+        didSet { timing.save() }
+    }
 
     let previewLayer = AVCaptureVideoPreviewLayer()
 
@@ -44,6 +55,8 @@ final class CameraController: NSObject, ObservableObject {
     private var rotation: AVCaptureDevice.RotationCoordinator?
     private var rotationObservation: NSKeyValueObservation?
     private var pinchStartZoom: CGFloat = 1
+    private var countdownTask: Task<Void, Never>?
+    private let countdownSound = CountdownSound()
     private var backgroundTask = UIBackgroundTaskIdentifier.invalid
 
     override init() {
@@ -56,6 +69,8 @@ final class CameraController: NSObject, ObservableObject {
                            name: AVCaptureSession.wasInterruptedNotification, object: session)
         center.addObserver(self, selector: #selector(sessionFailed),
                            name: AVCaptureSession.runtimeErrorNotification, object: session)
+        center.addObserver(self, selector: #selector(subjectAreaChanged),
+                           name: AVCaptureDevice.subjectAreaDidChangeNotification, object: nil)
         center.addObserver(self, selector: #selector(enteredBackground),
                            name: UIApplication.didEnterBackgroundNotification, object: nil)
     }
@@ -84,24 +99,15 @@ final class CameraController: NSObject, ObservableObject {
         reconfigure()
     }
 
-    func setQuality(_ quality: VideoQuality) {
-        guard phase == .idle, quality != requestedQuality else { return }
-        requestedQuality = quality
-        let defaults = UserDefaults.standard
-        defaults.set(quality.resolution.rawValue, forKey: "resolution")
-        defaults.set(quality.fps, forKey: "fps")
-        defaults.set(quality.hdr, forKey: "hdr")
+    func setHDR(_ hdr: Bool) {
+        guard phase == .idle, hdr != requestedQuality.hdr else { return }
+        requestedQuality.hdr = hdr
+        UserDefaults.standard.set(hdr, forKey: "hdr")
         reconfigure()
     }
 
     private static func savedQuality() -> VideoQuality {
-        let defaults = UserDefaults.standard
-        guard let resolution = VideoQuality.Resolution(rawValue: defaults.integer(forKey: "resolution")) else {
-            return VideoQuality()
-        }
-        return VideoQuality(resolution: resolution,
-                            fps: defaults.integer(forKey: "fps") == 30 ? 30 : 60,
-                            hdr: defaults.bool(forKey: "hdr"))
+        VideoQuality(hdr: UserDefaults.standard.object(forKey: "hdr") as? Bool ?? true)
     }
 
     private static func camera(at position: AVCaptureDevice.Position) -> AVCaptureDevice? {
@@ -175,6 +181,7 @@ final class CameraController: NSObject, ObservableObject {
             ? min(max(1 / multiplier, device.minAvailableVideoZoomFactor), device.maxAvailableVideoZoomFactor)
             : device.minAvailableVideoZoomFactor
         device.videoZoomFactor = initialZoom
+        Self.focusContinuously(device)
         device.unlockForConfiguration()
 
         let lenses = ([device.minAvailableVideoZoomFactor]
@@ -225,7 +232,7 @@ final class CameraController: NSObject, ObservableObject {
     private func configureConnection(for format: AVCaptureDevice.Format) {
         guard let connection = videoOutput.connection(with: .video) else { return }
         // Frames stay as the sensor delivers them. The movie's transform turns them upright,
-        // which costs nothing at 4K 60 fps.
+        // which costs nothing.
         if connection.isVideoRotationAngleSupported(0) { connection.videoRotationAngle = 0 }
         if connection.isVideoMirroringSupported {
             connection.automaticallyAdjustsVideoMirroring = false
@@ -285,14 +292,39 @@ final class CameraController: NSObject, ObservableObject {
         sessionQueue.async {
             guard (try? device.lockForConfiguration()) != nil else { return }
             defer { device.unlockForConfiguration() }
-            if device.isFocusPointOfInterestSupported, device.isFocusModeSupported(.continuousAutoFocus) {
-                device.focusPointOfInterest = target
-                device.focusMode = .continuousAutoFocus
-            }
-            if device.isExposurePointOfInterestSupported, device.isExposureModeSupported(.continuousAutoExposure) {
-                device.exposurePointOfInterest = target
-                device.exposureMode = .continuousAutoExposure
-            }
+            Self.focusContinuously(device, at: target)
+        }
+    }
+
+    /// Keeps focus and exposure adjusting by themselves, also while recording. With a point they
+    /// follow what is there, until the scene changes. Without one they follow faces, or else the
+    /// middle. The device must be locked for configuration.
+    private static func focusContinuously(_ device: AVCaptureDevice, at point: CGPoint? = nil) {
+        let target = point ?? CGPoint(x: 0.5, y: 0.5)
+        if device.isFocusModeSupported(.continuousAutoFocus) {
+            // Smooth focus moves without the visible jump that suits photos better than video.
+            if device.isSmoothAutoFocusSupported { device.isSmoothAutoFocusEnabled = true }
+            // A tapped point would otherwise lose to a face elsewhere in the picture.
+            device.automaticallyAdjustsFaceDrivenAutoFocusEnabled = point == nil
+            if point != nil { device.isFaceDrivenAutoFocusEnabled = false }
+            if device.isFocusPointOfInterestSupported { device.focusPointOfInterest = target }
+            device.focusMode = .continuousAutoFocus
+        }
+        if device.isExposureModeSupported(.continuousAutoExposure) {
+            device.automaticallyAdjustsFaceDrivenAutoExposureEnabled = point == nil
+            if point != nil { device.isFaceDrivenAutoExposureEnabled = false }
+            if device.isExposurePointOfInterestSupported { device.exposurePointOfInterest = target }
+            device.exposureMode = .continuousAutoExposure
+        }
+        device.isSubjectAreaChangeMonitoringEnabled = point != nil
+    }
+
+    @objc private func subjectAreaChanged(_ notification: Notification) {
+        guard let device = notification.object as? AVCaptureDevice else { return }
+        sessionQueue.async {
+            guard (try? device.lockForConfiguration()) != nil else { return }
+            defer { device.unlockForConfiguration() }
+            Self.focusContinuously(device)
         }
     }
 
@@ -300,10 +332,39 @@ final class CameraController: NSObject, ObservableObject {
 
     func toggleRecording() {
         switch phase {
-        case .idle: startRecording()
+        case .idle: timing.countdown > 0 ? startCountdown() : startRecording()
+        case .countdown: cancelCountdown()
         case .recording: stopRecording()
         case .starting, .saving: break
         }
+    }
+
+    private func startCountdown() {
+        guard isReady else { return }
+        let seconds = timing.countdown
+        phase = .countdown(seconds)
+        message = nil
+        countdownSound.prepare()
+        countdownTask = Task { @MainActor [weak self] in
+            // Measured from one starting point, so that small delays do not add up.
+            let clock = ContinuousClock(), begin = clock.now
+            for elapsed in 0..<seconds {
+                self?.phase = .countdown(seconds - elapsed)
+                self?.countdownSound.play(isLast: elapsed == seconds - 1)
+                try? await clock.sleep(until: begin + .seconds(elapsed + 1))
+                if Task.isCancelled { return }
+            }
+            self?.phase = .idle
+            self?.startRecording()
+        }
+    }
+
+    /// Main thread. Does nothing when no countdown is running.
+    private func cancelCountdown() {
+        guard case .countdown = phase else { return }
+        countdownTask?.cancel()
+        countdownSound.stop()
+        phase = .idle
     }
 
     private var now: CMTime {
@@ -316,13 +377,16 @@ final class CameraController: NSObject, ObservableObject {
         message = nil
         // Fixed for the whole video, like the Camera app.
         let angle = rotation.videoRotationAngleForHorizonLevelCapture
+        let limit = timing.duration > 0 ? timing.duration : nil
         sessionQueue.async { [self] in
             do {
-                let recorder = try makeRecorder(angle: angle)
+                let recorder = try makeRecorder(angle: angle, seconds: limit)
                 captureQueue.async { [self] in
                     recorder.start(at: now)
                     self.recorder = recorder
-                    DispatchQueue.main.async { self.phase = .recording(since: Date()) }
+                    DispatchQueue.main.async {
+                        self.phase = .recording(since: Date(), limit: limit.map(TimeInterval.init))
+                    }
                 }
             } catch {
                 DispatchQueue.main.async { self.phase = .idle }
@@ -331,7 +395,7 @@ final class CameraController: NSObject, ObservableObject {
         }
     }
 
-    private func makeRecorder(angle: CGFloat) throws -> MovieRecorder {
+    private func makeRecorder(angle: CGFloat, seconds: Int?) throws -> MovieRecorder {
         guard let size = captureQueue.sync(execute: { frameSize }), let quality = sessionQuality,
               var video = videoOutput.recommendedVideoSettings(
                 forVideoCodecType: .hevc, assetWriterOutputFileType: .mov) else {
@@ -358,7 +422,8 @@ final class CameraController: NSObject, ObservableObject {
             videoSettings: video,
             audioSettings: audioOutput.connection(with: .audio) == nil
                 ? nil : audioOutput.recommendedAudioSettingsForAssetWriter(writingTo: .mov),
-            transform: CGAffineTransform(rotationAngle: (angle - applied) * .pi / 180))
+            transform: CGAffineTransform(rotationAngle: (angle - applied) * .pi / 180),
+            maximumDuration: seconds.map { CMTime(value: CMTimeValue($0), timescale: 1) })
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("TikCam-\(UUID().uuidString).mov")
         return try MovieRecorder(url: url, configuration: configuration) { [weak self] error in
@@ -432,10 +497,12 @@ final class CameraController: NSObject, ObservableObject {
     // MARK: Interruptions
 
     @objc private func sessionInterrupted(_ notification: Notification) {
+        DispatchQueue.main.async { self.cancelCountdown() }
         endRecordingNow()
     }
 
     @objc private func sessionFailed(_ notification: Notification) {
+        DispatchQueue.main.async { self.cancelCountdown() }
         endRecordingNow()
         sessionQueue.async { [self] in
             if !session.isRunning { session.startRunning() }
@@ -443,6 +510,7 @@ final class CameraController: NSObject, ObservableObject {
     }
 
     @objc private func enteredBackground() {
+        cancelCountdown()
         guard phase != .idle else { return }
         // Gives the file time to be closed and saved.
         backgroundTask = UIApplication.shared.beginBackgroundTask { [weak self] in self?.endBackgroundTask() }
