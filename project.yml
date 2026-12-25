@@ -1,0 +1,53 @@
+name: TikCam
+options:
+  bundleIdPrefix: com.basitfox
+  deploymentTarget:
+    iOS: "26.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+targets:
+  TikCam:
+    type: application
+    platform: iOS
+    sources: [TikCam]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.basitfox.tikcam
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: TikCam/Info.plist
+      properties:
+        CFBundleDisplayName: TikCam
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        # Videos that cannot be saved to Photos are kept in Documents, visible in the Files app.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        NSCameraUsageDescription: TikCam memakai kamera untuk merekam video.
+        NSMicrophoneUsageDescription: TikCam memakai mikrofon untuk merekam suara video.
+        NSPhotoLibraryAddUsageDescription: TikCam menyimpan video yang kamu rekam ke Photos.
+  TikCamTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [TikCamTests]
+    dependencies:
+      - target: TikCam
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "YES"
+schemes:
+  TikCam:
+    build:
+      targets:
+        TikCam: all
+        TikCamTests: [test]
+    test:
+      targets: [TikCamTests]

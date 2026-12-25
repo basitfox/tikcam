@@ -1,0 +1,57 @@
+name: Build IPA
+
+on:
+  push:
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Generate Xcode project
+        run: |
+          which xcodegen || brew install xcodegen
+          xcodegen generate
+
+      - name: Build for iPhone, unsigned
+        run: |
+          set -o pipefail
+          xcodebuild build -project TikCam.xcodeproj -scheme TikCam -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            | xcbeautify --renderer github-actions
+
+      - name: Package IPA
+        run: |
+          mkdir -p build/ipa/Payload
+          cp -R build/Build/Products/Release-iphoneos/TikCam.app build/ipa/Payload/
+          (cd build/ipa && zip -qry TikCam.ipa Payload)
+          lipo -archs build/ipa/Payload/TikCam.app/TikCam
+          plutil -p build/ipa/Payload/TikCam.app/Info.plist
+          ls -l build/ipa/TikCam.ipa build/ipa/Payload/TikCam.app
+
+      - name: Test on simulator
+        run: |
+          set -o pipefail
+          xcodebuild test -project TikCam.xcodeproj -scheme TikCam \
+            -destination 'platform=iOS Simulator,name=iPhone 17 Pro Max' -derivedDataPath build-test \
+            | xcbeautify --renderer github-actions
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: build/ipa/TikCam.ipa
+          archive: false
+          if-no-files-found: error
+          retention-days: 90
