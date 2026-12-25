@@ -14,7 +14,8 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-26
+    # The Intel machines: the arm64 pool had no capacity on 2026-12-25.
+    runs-on: macos-26-intel
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
@@ -42,16 +43,27 @@ jobs:
           plutil -p build/ipa/Payload/TikCam.app/Info.plist
           ls -l build/ipa/TikCam.ipa build/ipa/Payload/TikCam.app
 
-      - name: Test on simulator
-        run: |
-          set -o pipefail
-          xcodebuild test -project TikCam.xcodeproj -scheme TikCam \
-            -destination 'platform=iOS Simulator,name=iPhone 17 Pro Max' -derivedDataPath build-test \
-            | xcbeautify --renderer github-actions
-
       - uses: actions/upload-artifact@v7
         with:
           path: build/ipa/TikCam.ipa
           archive: false
           if-no-files-found: error
           retention-days: 90
+
+  test:
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Generate Xcode project
+        run: |
+          which xcodegen || brew install xcodegen
+          xcodegen generate
+
+      - name: Test on simulator
+        run: |
+          set -o pipefail
+          xcodebuild test -project TikCam.xcodeproj -scheme TikCam \
+            -destination 'platform=iOS Simulator,name=iPhone 17 Pro Max' -derivedDataPath build-test \
+            | xcbeautify --renderer github-actions
