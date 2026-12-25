@@ -21,13 +21,15 @@ final class MovieRecorderTests: XCTestCase {
         var failure: Error?
         let recorder = try makeRecorder { failure = $0; finished.fulfill() }
 
+        // Samples are fed at camera speed: the writer refuses frames that come faster than real time.
+        let clock = ContinuousClock(), begin = clock.now
         recorder.start(at: seconds(10))
         for tick in 0..<240 {
             let now = 9.5 + Double(tick) / 60
             if tick == 150 { recorder.stop(at: seconds(now)) } // 12.0, with video still at 11.5
             recorder.appendAudio(try audioSample(at: now))
             recorder.appendVideo(try videoSample(at: now - 0.5))
-            try await Task.sleep(for: .milliseconds(4))
+            try await clock.sleep(until: begin + .seconds(Double(tick + 1) / 60))
         }
         await fulfillment(of: [finished], timeout: 20)
 
