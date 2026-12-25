@@ -73,19 +73,59 @@ final class MovieRecorderTests: XCTestCase {
         XCTAssertTrue(failure is MovieRecorder.RecorderError)
     }
 
+    /// The timestamps jitter a little, as those of a camera do.
+    func testMaximumDurationEndsRecordingByItself() async throws {
+        let finished = expectation(description: "finished")
+        var failure: Error?
+        let recorder = try makeRecorder(maximumDuration: seconds(1)) { failure = $0; finished.fulfill() }
+
+        let clock = ContinuousClock(), begin = clock.now
+        recorder.start(at: seconds(5))
+        for tick in 0..<120 {
+            let now = 5 + Double(tick) / 60 - (tick % 2 == 0 ? 0 : 0.0005)
+            recorder.appendAudio(try audioSample(at: now))
+            recorder.appendVideo(try videoSample(at: now))
+            try await clock.sleep(until: begin + .seconds(Double(tick + 1) / 60))
+        }
+        await fulfillment(of: [finished], timeout: 20)
+
+        XCTAssertNil(failure)
+        let asset = AVURLAsset(url: url)
+        let video = try await XCTUnwrap(asset.loadTracks(withMediaType: .video).first).load(.timeRange)
+        let audio = try await XCTUnwrap(asset.loadTracks(withMediaType: .audio).first).load(.timeRange)
+        XCTAssertEqual(video.duration.seconds, 1, accuracy: 0.01)
+        XCTAssertEqual(audio.duration.seconds, 1, accuracy: 0.05)
+    }
+
+    func testStoppingBeforeMaximumDurationKeepsShorterVideo() async throws {
+        let finished = expectation(description: "finished")
+        let recorder = try makeRecorder(maximumDuration: seconds(10)) { _ in finished.fulfill() }
+        let clock = ContinuousClock(), begin = clock.now
+        recorder.start(at: .zero)
+        for frame in 0..<40 {
+            if frame == 30 { recorder.stop(at: seconds(0.5)) }
+            recorder.appendVideo(try videoSample(at: Double(frame) / 60))
+            try await clock.sleep(until: begin + .seconds(Double(frame + 1) / 60))
+        }
+        await fulfillment(of: [finished], timeout: 20)
+
+        let duration = try await AVURLAsset(url: url).load(.duration)
+        XCTAssertEqual(duration.seconds, 0.5, accuracy: 0.02)
+    }
+
     func testFallbackOrderKeeps60fpsLongest() {
-        let order = CameraFormat.fallbacks(from: VideoQuality())
-        XCTAssertEqual(order.first, VideoQuality(resolution: .uhd, fps: 60, hdr: true))
-        XCTAssertEqual(order[1], VideoQuality(resolution: .uhd, fps: 60, hdr: false))
-        XCTAssertEqual(order[2], VideoQuality(resolution: .hd, fps: 60, hdr: true))
-        XCTAssertEqual(order.last, VideoQuality(resolution: .hd, fps: 30, hdr: false))
+        XCTAssertEqual(CameraFormat.fallbacks(from: VideoQuality()), [
+            VideoQuality(fps: 60, hdr: true), VideoQuality(fps: 60, hdr: false),
+            VideoQuality(fps: 30, hdr: true), VideoQuality(fps: 30, hdr: false),
+        ])
     }
 
     // MARK: Samples
 
     private func seconds(_ value: Double) -> CMTime { CMTime(seconds: value, preferredTimescale: 48_000) }
 
-    private func makeRecorder(angle: CGFloat = 0, completion: @escaping (Error?) -> Void) throws -> MovieRecorder {
+    private func makeRecorder(angle: CGFloat = 0, maximumDuration: CMTime? = nil,
+                              completion: @escaping (Error?) -> Void) throws -> MovieRecorder {
         try MovieRecorder(
             url: url,
             configuration: .init(
@@ -95,7 +135,8 @@ final class MovieRecorderTests: XCTestCase {
                 audioSettings: [
                     AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: sampleRate, AVNumberOfChannelsKey: 1,
                 ],
-                transform: CGAffineTransform(rotationAngle: angle * .pi / 180)),
+                transform: CGAffineTransform(rotationAngle: angle * .pi / 180),
+                maximumDuration: maximumDuration),
             completion: completion)
     }
 

@@ -1,15 +1,10 @@
 import AVFoundation
 
+/// Always 1080p.
 struct VideoQuality: Equatable {
-    enum Resolution: Int {
-        case hd = 1080
-        case uhd = 2160
+    static let shortSide: Int32 = 1080
+    static let longSide: Int32 = 1920
 
-        var shortSide: Int32 { Int32(rawValue) }
-        var longSide: Int32 { shortSide * 16 / 9 }
-    }
-
-    var resolution: Resolution = .uhd
     var fps = 60
     var hdr = true
 }
@@ -29,14 +24,12 @@ struct CameraFormat {
         return nil
     }
 
-    /// Gives up HDR first, then 4K, then 60 fps.
+    /// Gives up HDR first, then 60 fps.
     static func fallbacks(from wanted: VideoQuality) -> [VideoQuality] {
         var result: [VideoQuality] = []
         for fps in wanted.fps > 30 ? [wanted.fps, 30] : [wanted.fps] {
-            for resolution in wanted.resolution == .uhd ? [.uhd, .hd] : [VideoQuality.Resolution.hd] {
-                for hdr in wanted.hdr ? [true, false] : [false] {
-                    result.append(VideoQuality(resolution: resolution, fps: fps, hdr: hdr))
-                }
+            for hdr in wanted.hdr ? [true, false] : [false] {
+                result.append(VideoQuality(fps: fps, hdr: hdr))
             }
         }
         return result
@@ -54,11 +47,11 @@ struct CameraFormat {
                   maxFrameRate(format) >= Double(quality.fps) else { return nil }
 
             let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-            guard max(size.width, size.height) == quality.resolution.longSide else { return nil }
+            guard max(size.width, size.height) == VideoQuality.longSide else { return nil }
             if device.position == .front, format.supportedDynamicAspectRatios.contains(.ratio9x16) {
                 return CameraFormat(format: format, quality: quality, aspectRatio: .ratio9x16)
             }
-            guard min(size.width, size.height) == quality.resolution.shortSide else { return nil }
+            guard min(size.width, size.height) == VideoQuality.shortSide else { return nil }
             return CameraFormat(format: format, quality: quality, aspectRatio: nil)
         }
         return matches.max { score($0) < score($1) }

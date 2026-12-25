@@ -6,8 +6,11 @@ Aplikasi kamera iPhone khusus rekam video.
 
 - Rekam video dengan suara stereo, tersimpan otomatis ke Photos
 - Kamera depan dan belakang
-- 4K atau HD, 60 atau 30 fps, HDR atau SDR
-- Zoom (tombol lensa dan cubit), ketuk untuk fokus
+- 1080p 60 fps, HDR atau SDR
+- Timer 3, 5, atau 10 detik dengan bunyi dan angka besar di layar
+- Durasi 15, 30, 60 detik, atau atur sendiri sampai 10 menit, dengan sisa waktu dan berhenti otomatis
+- Autofocus terus-menerus, ketuk untuk fokus ke satu titik
+- Zoom (tombol lensa dan cubit)
 
 ## Mengambil file IPA
 
