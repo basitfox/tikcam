@@ -24,7 +24,7 @@ final class MovieRecorderTests: XCTestCase {
         recorder.start(at: seconds(10))
         for tick in 0..<240 {
             let now = 9.5 + Double(tick) / 60
-            if tick == 210 { recorder.stop(at: seconds(12)) }
+            if tick == 150 { recorder.stop(at: seconds(now)) } // 12.0, with video still at 11.5
             recorder.appendAudio(try audioSample(at: now))
             recorder.appendVideo(try videoSample(at: now - 0.5))
             try await Task.sleep(for: .milliseconds(4))
